@@ -162,6 +162,14 @@ def test_graphql_api_with_all_toml_cases():
             if image_save_option and img_urls:
                 get_img(img_urls, file_name, OUTPUT_FOLDER_PATH)
 
+            # X intermittently returns, from CI runners, a tweet result
+            # without usable video media; print what it did return so such a
+            # failure can be told apart from a parsing bug.
+            if not video_urls and any(
+                f.endswith((".mp4", ".gif")) for f in expected_files
+            ):
+                print(f"   No video URLs extracted: {describe_media(tweet_result)}")
+
             # Download videos
             if video_urls:
                 download_videos(video_urls, file_name, OUTPUT_FOLDER_PATH, gif_ptn)
@@ -210,6 +218,32 @@ def test_graphql_api_with_all_toml_cases():
 
     # Assert all cases passed
     assert failure_count == 0, f"{failure_count} test case(s) failed"
+
+
+def describe_media(result: dict) -> str:
+    """Summarize the media-related parts of a tweet result for a failure log
+    (types, variant content types, card keys) without dumping the whole JSON."""
+    media = [
+        {
+            "type": m.get("type"),
+            "keys": sorted(m.keys()),
+            "variants": [
+                v.get("content_type")
+                for v in m.get("video_info", {}).get("variants", [])
+            ],
+        }
+        for m in result.get("media_entities2", [])
+    ]
+    card = result.get("card", {}).get("legacy", {}).get("binding_values", [])
+    return json.dumps(
+        {
+            "__typename": result.get("__typename"),
+            "result_keys": sorted(result.keys()),
+            "media_entities2": media,
+            "card_keys": [b.get("key") for b in card],
+        },
+        ensure_ascii=False,
+    )
 
 
 def check_video(video_file_path: str, audio_check_flag: bool = False) -> None:
