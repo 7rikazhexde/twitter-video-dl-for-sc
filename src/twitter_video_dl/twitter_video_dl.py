@@ -313,11 +313,48 @@ def extract_media_from_syndication(syndication_data):
 RELAY_RESULT_PATTERN = re.compile(r'result:\$R\[\d+\]=\{kind:"Result\.Ok",value:"')
 
 
+# How many times to fetch the tweet page when X serves a trimmed rendering
+# (see has_trimmed_video_media()).
+PAGE_FETCH_ATTEMPTS = 3
+
+
+def has_trimmed_video_media(result):
+    """Whether a video/GIF entry of the result lacks its `video_info`.
+
+    X intermittently renders the tweet page with stripped-down media entries
+    (only indices, media_url_https, original_info and type), seen from CI
+    runners; such a result has no video URL at all, but fetching the page
+    again normally returns the full one.
+    """
+    return any(
+        media.get("type") in ("video", "animated_gif") and "video_info" not in media
+        for media in result.get("media_entities2", [])
+    )
+
+
 def get_tweet_result_from_page(tweet_url):
     """Fetch the tweet page and pull out the embedded TweetResultByRestId
-    GraphQL result that X's Relay-based frontend renders into the page."""
+    GraphQL result that X's Relay-based frontend renders into the page.
+
+    If the page came back with trimmed video media, fetch it again, up to
+    PAGE_FETCH_ATTEMPTS times in all; the last result is returned either way.
+    """
     validate_tweet_url(tweet_url)
 
+    for attempt in range(1, PAGE_FETCH_ATTEMPTS + 1):
+        result = fetch_tweet_result_from_page(tweet_url)
+        if not has_trimmed_video_media(result):
+            break
+        debug_write_log(
+            f"Tweet page had trimmed video media (attempt {attempt}/{PAGE_FETCH_ATTEMPTS})",
+            debug_option,
+        )
+    return result
+
+
+def fetch_tweet_result_from_page(tweet_url):
+    """Fetch the tweet page once and parse its embedded TweetResultByRestId
+    result. Callers validate `tweet_url` first."""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:84.0) Gecko/20100101 Firefox/84.0",
         "Accept": "*/*",
