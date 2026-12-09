@@ -103,6 +103,9 @@ skip_covered = true
 
 [tool.coverage.html]
 directory = "reports/coverage"
+# List every file in the HTML report even at 100% (the terminal report
+# above skips them to stay short).
+skip_covered = false
 
 [tool.coverage.xml]
 output = "reports/coverage.xml"
