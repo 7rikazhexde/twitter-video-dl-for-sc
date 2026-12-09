@@ -118,6 +118,7 @@ The application uses a dual-API strategy for maximum reliability:
 **Fallback Method (embedded tweet page data):**
 
 - `get_tweet_result_from_page(tweet_url)`: Fetches the tweet page and extracts the embedded `TweetResultByRestId` Relay result (no tokens needed)
+  - X intermittently (seen from CI runners) renders the page with trimmed media entries - video entries without `video_info`, so no video URL. `has_trimmed_video_media()` detects that and the page is fetched again, up to `PAGE_FETCH_ATTEMPTS` (3) times in all; `fetch_tweet_result_from_page()` is the single fetch
 - `extract_media_from_tweet_result(result)`: Extracts video/image URLs from that result
   - Supports regular videos from `media_entities2`
   - Supports card-type videos from `card.legacy.binding_values` (promoted/ad tweets)

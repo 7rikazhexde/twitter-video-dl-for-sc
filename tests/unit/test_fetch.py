@@ -162,3 +162,74 @@ class TestGetTweetResultFromPage:
 
         with pytest.raises(tvdl.TwitterVideoDLError, match="wasn't a Tweet"):
             tvdl.get_tweet_result_from_page(TWEET_URL)
+
+
+FULL_VIDEO = {
+    "type": "video",
+    "video_info": {
+        "variants": [{"content_type": "video/mp4", "url": "v", "bitrate": 1}]
+    },
+}
+# What X intermittently serves from CI runners: no video_info at all.
+TRIMMED_VIDEO = {
+    "type": "video",
+    "indices": [0, 1],
+    "media_url_https": "https://pbs/thumb.jpg",
+    "original_info": {},
+}
+
+
+def tweet_page(*media):
+    return FakeResponse(
+        text=page_with_result(
+            tweet_payload({"__typename": "Tweet", "media_entities2": list(media)})
+        )
+    )
+
+
+class TestHasTrimmedVideoMedia:
+    @pytest.mark.parametrize(
+        ("media", "expected"),
+        [
+            ([], False),
+            ([FULL_VIDEO], False),
+            ([{"type": "photo", "media_url_https": "p"}], False),
+            ([TRIMMED_VIDEO], True),
+            ([FULL_VIDEO, {"type": "animated_gif"}], True),
+        ],
+    )
+    def test_detects_video_entries_without_video_info(self, tvdl, media, expected):
+        assert tvdl.has_trimmed_video_media({"media_entities2": media}) is expected
+
+
+class TestTrimmedPageRetry:
+    def test_fetches_again_after_a_trimmed_page(
+        self, tvdl, fake_http, settings, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        settings(debug_option=True)
+        fake_http.queue(tweet_page(TRIMMED_VIDEO), tweet_page(FULL_VIDEO))
+
+        result = tvdl.get_tweet_result_from_page(TWEET_URL)
+
+        assert result["media_entities2"] == [FULL_VIDEO]
+        assert len(fake_http.calls) == 2
+        assert len(fake_http.sessions) == 2  # a fresh session per attempt
+        assert (
+            "trimmed video media (attempt 1/3)" in (tmp_path / "debug.log").read_text()
+        )
+
+    def test_gives_up_after_the_last_attempt(self, tvdl, fake_http):
+        fake_http.queue(*[tweet_page(TRIMMED_VIDEO) for _ in range(3)])
+
+        result = tvdl.get_tweet_result_from_page(TWEET_URL)
+
+        assert result["media_entities2"] == [TRIMMED_VIDEO]
+        assert len(fake_http.calls) == tvdl.PAGE_FETCH_ATTEMPTS == 3
+
+    def test_a_full_page_is_fetched_once(self, tvdl, fake_http):
+        fake_http.queue(tweet_page(FULL_VIDEO))
+
+        tvdl.get_tweet_result_from_page(TWEET_URL)
+
+        assert len(fake_http.calls) == 1
