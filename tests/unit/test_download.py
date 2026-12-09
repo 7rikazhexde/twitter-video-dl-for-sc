@@ -2,6 +2,9 @@
 entry point the CLI, the server and iOS Shortcuts call. HTTP and ffmpeg
 are faked."""
 
+import os
+import subprocess
+
 import pytest
 
 from tests.unit.conftest import FakeResponse
@@ -103,15 +106,23 @@ class TestGetImg:
 
 
 class FakeRun:
-    """Records ffmpeg invocations and creates the output it would have made."""
+    """Records ffmpeg invocations. By default it "converts" like ffmpeg would:
+    reads the input and writes the output file, then exits with 0."""
 
     def __init__(self):
         self.commands = []
+        self.inputs = []
+        self.returncode = 0
+        self.writes_output = True
 
     def __call__(self, command):
         self.commands.append(command)
-        with open(command[3], "wb") as f:
-            f.write(b"GIF")
+        with open(command[2], "rb") as f:
+            self.inputs.append(f.read())
+        if self.writes_output:
+            with open(command[3], "wb") as f:
+                f.write(b"GIF")
+        return subprocess.CompletedProcess(command, self.returncode)
 
 
 @pytest.fixture
@@ -122,28 +133,50 @@ def fake_ffmpeg(tvdl, monkeypatch):
 
 
 class TestConvertMp4ToGif:
-    def test_converts_and_removes_the_mp4(self, tvdl, settings, tmp_path, fake_ffmpeg):
+    def test_converts_and_removes_the_mp4(
+        self, tvdl, settings, tmp_path, fake_ffmpeg, capsys
+    ):
         settings(ffmpeg_loglevel="quiet")
-        base = tmp_path / "clip"
         (tmp_path / "clip.mp4").write_bytes(b"MP4")
 
-        tvdl.convert_mp4_to_gif(str(base))
+        assert tvdl.convert_mp4_to_gif(str(tmp_path / "clip")) is True
 
-        assert fake_ffmpeg.commands == [
-            ["ffmpeg", "-i", f"{base}.mp4", f"{base}.gif", "-loglevel", "quiet"]
-        ]
+        assert fake_ffmpeg.inputs == [b"MP4"]
+        assert (tmp_path / "clip.gif").read_bytes() == b"GIF"
         assert not (tmp_path / "clip.mp4").exists()
-        assert (tmp_path / "clip.gif").exists()
+        assert "Convert Success" in capsys.readouterr().out
 
-    def test_guards_paths_that_look_like_flags(
-        self, tvdl, tmp_path, monkeypatch, fake_ffmpeg
+    def test_ffmpeg_never_sees_the_callers_path(
+        self, tvdl, settings, tmp_path, fake_ffmpeg
     ):
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "-x.mp4").write_bytes(b"MP4")
+        settings(ffmpeg_loglevel="quiet")
+        (tmp_path / "-i evil.mp4").write_bytes(b"MP4")
 
-        tvdl.convert_mp4_to_gif("-x")
+        tvdl.convert_mp4_to_gif(str(tmp_path / "-i evil"))
 
-        assert fake_ffmpeg.commands[0][2:4] == ["./-x.mp4", "./-x.gif"]
+        command = fake_ffmpeg.commands[0]
+        assert command[0:2] == ["ffmpeg", "-i"]
+        assert command[4:] == ["-loglevel", "quiet"]
+        assert os.path.basename(command[2]) == "input.mp4"
+        assert os.path.basename(command[3]) == "output.gif"
+        assert str(tmp_path) not in " ".join(command)
+        assert (tmp_path / "-i evil.gif").exists()
+
+    @pytest.mark.parametrize(
+        ("returncode", "writes_output"), [(1, True), (1, False), (0, False)]
+    )
+    def test_keeps_the_mp4_when_conversion_fails(
+        self, tvdl, tmp_path, fake_ffmpeg, capsys, returncode, writes_output
+    ):
+        fake_ffmpeg.returncode = returncode
+        fake_ffmpeg.writes_output = writes_output
+        (tmp_path / "clip.mp4").write_bytes(b"MP4")
+
+        assert tvdl.convert_mp4_to_gif(str(tmp_path / "clip")) is False
+
+        assert (tmp_path / "clip.mp4").read_bytes() == b"MP4"
+        assert not (tmp_path / "clip.gif").exists()
+        assert "Convert Failed" in capsys.readouterr().out
 
 
 class TestDownloadVideos:

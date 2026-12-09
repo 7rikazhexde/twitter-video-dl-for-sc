@@ -77,14 +77,6 @@ class TestSanitizeFilename:
         assert tvdl.sanitize_filename(name) == expected
 
 
-class TestSafeMediaPath:
-    def test_prefixes_paths_that_look_like_flags(self, tvdl):
-        assert tvdl.safe_media_path("-i.mp4") == "./-i.mp4"
-
-    def test_leaves_other_paths_alone(self, tvdl):
-        assert tvdl.safe_media_path("out/video.mp4") == "out/video.mp4"
-
-
 class TestIterResponseContent:
     def test_skips_empty_chunks_and_passes_chunk_size(self, tvdl, monkeypatch):
         monkeypatch.setattr(tvdl, "STREAM_CHUNK_SIZE", 1234)

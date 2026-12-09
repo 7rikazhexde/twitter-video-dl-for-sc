@@ -19,8 +19,10 @@ import inspect
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 # Use curl-cffi instead of standard requests for TLS fingerprint handling
@@ -79,12 +81,6 @@ def sanitize_filename(name):
     """
     name = os.path.basename(name.strip())
     return name.lstrip("-")
-
-
-def safe_media_path(path):
-    """Guarantee a path passed to an external process (ffmpeg) can't be
-    misread as a command-line flag, regardless of how it was built."""
-    return f"./{path}" if path.startswith("-") else path
 
 
 with open("./src/twitter_video_dl/settings.json", "r") as f:
@@ -495,18 +491,30 @@ def get_img(urls, file_name, output_folder_path):
 
 
 def convert_mp4_to_gif(filename):
-    """Convert `<filename>.mp4` to `<filename>.gif` with ffmpeg, then remove the mp4."""
-    command = [
-        "ffmpeg",
-        "-i",
-        safe_media_path(f"{filename}.mp4"),
-        safe_media_path(f"{filename}.gif"),
-        "-loglevel",
-        ffmpeg_loglevel,
-    ]
-    subprocess.run(command)
-    os.remove(f"{filename}.mp4")
-    print(f"Video Convert Success(mp4 to gif): {filename}.gif")
+    """Convert `<filename>.mp4` to `<filename>.gif` with ffmpeg.
+
+    ffmpeg only ever sees fixed file names in a private temporary directory,
+    never a path built from caller input, so no file name can be read as an
+    ffmpeg option. The mp4 is removed once the GIF is in place, and kept if
+    the conversion fails. Returns whether it succeeded.
+    """
+    mp4_path = f"{filename}.mp4"
+    gif_path = f"{filename}.gif"
+    with tempfile.TemporaryDirectory() as work_dir:
+        work_mp4 = os.path.join(work_dir, "input.mp4")
+        work_gif = os.path.join(work_dir, "output.gif")
+        shutil.copyfile(mp4_path, work_mp4)
+        result = subprocess.run(
+            ["ffmpeg", "-i", work_mp4, work_gif, "-loglevel", ffmpeg_loglevel]
+        )
+        if result.returncode != 0 or not os.path.exists(work_gif):
+            print(f"Video Convert Failed(mp4 to gif), kept: {mp4_path}")
+            return False
+        shutil.move(work_gif, gif_path)
+
+    os.remove(mp4_path)
+    print(f"Video Convert Success(mp4 to gif): {gif_path}")
+    return True
 
 
 def download_videos(video_urls, output_file, output_folder_path, gif_ptn):
