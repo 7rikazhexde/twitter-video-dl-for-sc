@@ -13,12 +13,6 @@ Two independent ways to get a tweet's media, tried in order:
 
 `download_video_for_sc()` is the entry point that tries both and saves
 the result; it's what the CLI, server, and iOS Shortcuts paths all call.
-
-`get_tokens()`/`get_tweet_details()`/`create_video_urls()` and friends
-are an older, now-defunct fallback (scraping a bearer token out of a
-main.js file X no longer serves this way). They're dead code kept around
-only because the legacy `download_video()`/`twitter-video-dl.py` entry
-point still references them.
 """
 
 import inspect
@@ -92,12 +86,6 @@ def safe_media_path(path):
     misread as a command-line flag, regardless of how it was built."""
     return f"./{path}" if path.startswith("-") else path
 
-
-script_dir = os.path.dirname(os.path.realpath(__file__))
-request_details_file = f"{script_dir}{os.sep}RequestDetails.json"
-request_details = json.load(open(request_details_file, "r"))
-
-features, variables = request_details["features"], request_details["variables"]
 
 with open("./src/twitter_video_dl/settings.json", "r") as f:
     data = json.load(f)
@@ -177,265 +165,6 @@ def debug_write_log(message, debug_option=False):
             log_file.write(debug_message)
 
 
-def get_tokens(tweet_url):
-    """Defunct (see module docstring): scrape a bearer/guest token and GraphQL
-    query ID out of the tweet's main.js, the way X used to serve it."""
-    tweet_url = tweet_url.replace("https://twitter.com", "https://x.com")
-    validate_tweet_url(tweet_url)
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:84.0) Gecko/20100101 Firefox/84.0",
-        "Accept": "*/*",
-        "Accept-Language": "en-US, en, *;q=0.5",
-        "Accept-Encoding": "gzip, deflate, br",
-        "TE": "trailers",
-    }
-
-    # Browser TLS impersonation to avoid fingerprint-based bot blocking.
-    if USE_CURL_CFFI:
-        session = requests.Session(impersonate="chrome110")
-    else:
-        session = requests.Session()
-    session.headers.update(headers)
-
-    response = session.get(tweet_url, timeout=REQUEST_TIMEOUT)
-    debug_write_log(response.text, debug_option)
-
-    if not (response.status_code == 200):
-        raise TwitterVideoDLError(
-            f"Failed to get tweet page. Status code: {response.status_code}. Tweet url: {tweet_url}"
-        )
-
-    redirect_url_match = re.search(
-        r'content="0; url = (https://twitter\.com/[^"]+)"', response.text
-    )
-    if redirect_url_match is None:
-        redirect_url_match = re.search(
-            r'window\.location\.replace\("([^"]+)"\)', response.text
-        )
-    redirect_url = redirect_url_match.group(1) if redirect_url_match else tweet_url
-
-    tok_match = re.search(r'tok=([^&"]+)', redirect_url)
-    tok = tok_match.group(1) if tok_match else None
-
-    response = session.get(redirect_url, allow_redirects=False, timeout=REQUEST_TIMEOUT)
-    debug_write_log(response.text, debug_option)
-
-    if not (response.status_code == 200):
-        raise TwitterVideoDLError(
-            f"Failed to get redirect page. Status code: {response.status_code}. Redirect URL: {redirect_url}"
-        )
-
-    data_match = re.search(
-        r'<input type="hidden" name="data" value="([^"]+)"', response.text
-    )
-    data = data_match.group(1) if data_match else None
-
-    auth_url = "https://x.com/x/migrate"
-    auth_params = {}
-    if tok:
-        auth_params["tok"] = tok
-    if data:
-        auth_params["data"] = data
-
-    if auth_params:
-        response = session.post(
-            auth_url, data=auth_params, allow_redirects=True, timeout=REQUEST_TIMEOUT
-        )
-        debug_write_log(response.text, debug_option)
-
-        if not (response.status_code == 200):
-            raise TwitterVideoDLError(
-                f"Failed to authenticate. Status code: {response.status_code}. Auth URL: {auth_url}"
-            )
-    else:
-        response = session.get(redirect_url, timeout=REQUEST_TIMEOUT)
-
-    mainjs_urls = re.findall(
-        r"https://abs\.twimg\.com/responsive-web/client-web(?:-legacy)?/main\.[^\.]+\.js",
-        response.text,
-    )
-    if not (mainjs_urls is not None and len(mainjs_urls) > 0):
-        raise TwitterVideoDLError(
-            f"Failed to find main.js file. Tweet url: {tweet_url}"
-        )
-
-    mainjs_url = mainjs_urls[0]
-    mainjs = session.get(mainjs_url, timeout=REQUEST_TIMEOUT)
-
-    if not (mainjs.status_code == 200):
-        raise TwitterVideoDLError(
-            f"Failed to get main.js file. Status code: {mainjs.status_code}. Tweet url: {tweet_url}"
-        )
-
-    bearer_token = re.findall(r'AAAAAAAAA[^"]+', mainjs.text)
-    if not bearer_token:
-        bearer_token = re.findall(r'Bearer\s+([^\s"]+)', mainjs.text)
-
-    if not (bearer_token is not None and len(bearer_token) > 0):
-        raise TwitterVideoDLError(
-            f"Failed to find bearer token. Tweet url: {tweet_url}, main.js url: {mainjs_url}"
-        )
-
-    bearer_token = bearer_token[0]
-    if bearer_token.startswith("Bearer "):
-        bearer_token = bearer_token.replace("Bearer ", "")
-
-    # queryId precedes operationName:"TweetResultByRestId", e.g.
-    # queryId:"tCVRZ3WCvoj0BVO7BKnL-Q",operationName:"TweetResultByRestId"
-    query_id_match = re.search(
-        r'queryId:"([a-zA-Z0-9_-]+)"[^}]*?operationName:"TweetResultByRestId"',
-        mainjs.text,
-    )
-    if not (query_id_match is not None):
-        raise TwitterVideoDLError(
-            f"Failed to find query ID in main.js. Tweet url: {tweet_url}, main.js url: {mainjs_url}"
-        )
-
-    query_id = query_id_match.group(1)
-    debug_write_log(f"Extracted Query ID: {query_id}", debug_option)
-
-    session.headers.update({"authorization": f"Bearer {bearer_token}"})
-    guest_token_response = session.post(
-        "https://api.twitter.com/1.1/guest/activate.json", timeout=REQUEST_TIMEOUT
-    )
-    debug_write_log(guest_token_response.text, debug_option)
-
-    if not (guest_token_response.status_code == 200):
-        raise TwitterVideoDLError(
-            f"Failed to activate guest token. Status code: {guest_token_response.status_code}. Tweet url: {tweet_url}"
-        )
-
-    guest_token = guest_token_response.json()["guest_token"]
-
-    if not (guest_token is not None and len(guest_token) > 0):
-        raise TwitterVideoDLError(
-            f"Failed to find guest token. Tweet url: {tweet_url}, main.js url: {mainjs_url}"
-        )
-
-    return bearer_token, guest_token, query_id
-
-
-def get_details_url(tweet_id, features, variables, query_id):
-    variables = {**variables}  # copy; don't mutate the caller's dict
-    variables["tweetId"] = tweet_id
-
-    return f"https://twitter.com/i/api/graphql/{query_id}/TweetResultByRestId?variables={urllib.parse.quote(json.dumps(variables))}&features={urllib.parse.quote(json.dumps(features))}"
-
-
-def get_tweet_details(tweet_url, guest_token, bearer_token, query_id):
-    tweet_id = re.findall(r"(?<=status/)\d+", tweet_url)
-
-    if not (tweet_id is not None and len(tweet_id) == 1):
-        raise TwitterVideoDLError(
-            f"Could not parse tweet id from your url.  Make sure you are using the correct url.  If you are, then file a GitHub issue and copy and paste this message.  Tweet url: {tweet_url}"
-        )
-
-    tweet_id = tweet_id[0]
-    url = get_details_url(tweet_id, features, variables, query_id)
-
-    headers = {
-        "authorization": f"Bearer {bearer_token}",
-        "x-guest-token": guest_token,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:84.0) Gecko/20100101 Firefox/84.0",
-        "Accept": "*/*",
-        "Accept-Language": "en-US, en, *;q=0.5",
-        "Accept-Encoding": "gzip, deflate, br",
-        "Content-Type": "application/json",
-    }
-
-    details = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
-
-    debug_write_log(f"Response status: {details.status_code}", debug_option)
-    debug_write_log(f"Response headers: {details.headers}", debug_option)
-
-    try:
-        json_response = json.loads(details.text)
-        debug_write_log(
-            json.dumps(json_response, indent=2, ensure_ascii=False), debug_option
-        )
-    except json.JSONDecodeError as e:
-        debug_write_log(f"Failed to parse JSON: {e}", debug_option)
-        debug_write_log(
-            f"Response text (first 1000 chars): {details.text[:1000]}", debug_option
-        )
-
-    max_retries = 10
-    cur_retry = 0
-    while details.status_code == 400 and cur_retry < max_retries:
-        try:
-            error_json = json.loads(details.text)
-        except json.JSONDecodeError:
-            raise TwitterVideoDLError(
-                f"Failed to parse json from details error. details text: {details.text}  If you are using the correct Twitter URL this suggests a bug in the script.  Please open a GitHub issue and copy and paste this message.  Status code: {details.status_code}.  Tweet url: {tweet_url}"
-            )
-
-        if "errors" not in error_json:
-            raise TwitterVideoDLError(
-                f"Failed to find errors in details error json.  If you are using the correct Twitter URL this suggests a bug in the script.  Please open a GitHub issue and copy and paste this message.  Status code: {details.status_code}.  Tweet url: {tweet_url}"
-            )
-
-        needed_variable_pattern = re.compile(r"Variable '([^']+)'")
-        needed_features_pattern = re.compile(
-            r'The following features cannot be null: ([^"]+)'
-        )
-
-        for error in error_json["errors"]:
-            needed_vars = needed_variable_pattern.findall(error["message"])
-            for needed_var in needed_vars:
-                variables[needed_var] = True
-
-            needed_features = needed_features_pattern.findall(error["message"])
-            for nf in needed_features:
-                for feature in nf.split(","):
-                    features[feature.strip()] = True
-
-        url = get_details_url(tweet_id, features, variables, query_id)
-
-        details = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
-
-        try:
-            json_response = json.loads(details.text)
-            debug_write_log(
-                json.dumps(json_response, indent=2, ensure_ascii=False),
-                debug_option,
-            )
-        except json.JSONDecodeError as e:
-            debug_write_log(f"Failed to parse JSON in retry: {e}", debug_option)
-            debug_write_log(
-                f"Response text (first 1000 chars): {details.text[:1000]}", debug_option
-            )
-
-        cur_retry += 1
-
-        if details.status_code == 200:
-            request_details["variables"] = variables
-            request_details["features"] = features
-
-            with open(request_details_file, "w") as f:
-                json.dump(request_details, f, indent=4)
-
-    if not (details.status_code == 200):
-        raise TwitterVideoDLError(
-            f"Failed to get tweet details.  If you are using the correct Twitter URL this suggests a bug in the script.  Please open a GitHub issue and copy and paste this message.  Status code: {details.status_code}.  Tweet url: {tweet_url}"
-        )
-
-    return details
-
-
-def get_tweet_status_id(tweet_url):
-    sid_patern = r"https://(?:x\.com|twitter\.com)/[^/]+/status/(\d+)"
-    if tweet_url[len(tweet_url) - 1] != "/":
-        tweet_url = tweet_url + "/"
-
-    match = re.findall(sid_patern, tweet_url)
-    if len(match) == 0:
-        print("error, could not get status id from this tweet url :", tweet_url)
-        exit()
-    status_id = match[0]
-    return status_id
-
-
 def get_tweet_details_syndication(tweet_url):
     """Fetch tweet data from the (unauthenticated) Syndication API."""
     tweet_url = tweet_url.replace("https://twitter.com", "https://x.com")
@@ -500,81 +229,81 @@ def get_tweet_details_syndication(tweet_url):
     )
 
 
+def select_best_mp4_url(variants):
+    """Return the URL of the highest-bitrate video/mp4 variant.
+
+    Animated GIFs are served as a single mp4 variant without a bitrate; such a
+    variant is used only when no variant with a bitrate has been seen first.
+    Returns None when there is no mp4 variant at all.
+    """
+    max_bitrate = 0
+    best_url = None
+    for variant in variants:
+        if variant.get("content_type") != "video/mp4":
+            continue
+        bitrate = variant.get("bitrate", 0)
+        if bitrate > max_bitrate:
+            max_bitrate = bitrate
+            best_url = variant.get("url")
+        elif bitrate == 0 and best_url is None:
+            best_url = variant.get("url")
+    return best_url
+
+
+def extract_video_media(media_items):
+    """Return (video_urls, gif_flag) for the video/animated_gif entries of
+    `media_items` - the media schema the Syndication API, the embedded tweet
+    result and a card's unified_card all share."""
+    video_urls = []
+    gif_flag = False
+    for media in media_items:
+        media_type = media.get("type")
+        if media_type not in ("video", "animated_gif"):
+            continue
+        if media_type == "animated_gif":
+            gif_flag = True
+        best_url = select_best_mp4_url(media.get("video_info", {}).get("variants", []))
+        if best_url:
+            video_urls.append(best_url)
+    return video_urls, gif_flag
+
+
+def extract_video_media_from_unified_card(unified_card_str):
+    """Return (video_urls, gif_flag) from a card's unified_card JSON string
+    (how promoted/ad tweets carry their media); ([], False) if it's invalid."""
+    try:
+        unified_card = json.loads(unified_card_str)
+    except json.JSONDecodeError as e:
+        debug_write_log(f"Failed to parse unified_card JSON: {e}", debug_option)
+        return [], False
+    return extract_video_media(unified_card.get("media_entities", {}).values())
+
+
 def extract_media_from_syndication(syndication_data):
     """Extract (video_urls, gif_flag, image_urls) from a Syndication API response."""
-    video_urls = []
-    image_urls = []
-    gif_flag = False
-
-    if "mediaDetails" in syndication_data:
-        for media in syndication_data["mediaDetails"]:
-            if media.get("type") == "video" or media.get("type") == "animated_gif":
-                if media.get("type") == "animated_gif":
-                    gif_flag = True
-
-                video_info = media.get("video_info", {})
-                variants = video_info.get("variants", [])
-
-                max_bitrate = 0
-                best_url = None
-                for variant in variants:
-                    if variant.get("content_type") == "video/mp4":
-                        bitrate = variant.get("bitrate", 0)
-                        if bitrate > max_bitrate:
-                            max_bitrate = bitrate
-                            best_url = variant.get("url")
-                        elif bitrate == 0 and best_url is None:
-                            best_url = variant.get("url")  # GIF variant, no bitrate
-
-                if best_url:
-                    video_urls.append(best_url)
+    video_urls, gif_flag = extract_video_media(syndication_data.get("mediaDetails", []))
 
     # Extract videos from card (for promoted/ad tweets)
-    if "card" in syndication_data and not video_urls:
-        card = syndication_data["card"]
-        if "binding_values" in card and "unified_card" in card["binding_values"]:
-            unified_card_str = card["binding_values"]["unified_card"].get(
-                "string_value", ""
+    if not video_urls:
+        unified_card_str = (
+            syndication_data.get("card", {})
+            .get("binding_values", {})
+            .get("unified_card", {})
+            .get("string_value")
+        )
+        if unified_card_str:
+            video_urls, card_gif_flag = extract_video_media_from_unified_card(
+                unified_card_str
             )
-            if unified_card_str:
-                try:
-                    unified_card = json.loads(unified_card_str)
-                    media_entities = unified_card.get("media_entities", {})
+            gif_flag = gif_flag or card_gif_flag
 
-                    for _, media in media_entities.items():
-                        if (
-                            media.get("type") == "video"
-                            or media.get("type") == "animated_gif"
-                        ):
-                            if media.get("type") == "animated_gif":
-                                gif_flag = True
-
-                            video_info = media.get("video_info", {})
-                            variants = video_info.get("variants", [])
-
-                            max_bitrate = 0
-                            best_url = None
-                            for variant in variants:
-                                if variant.get("content_type") == "video/mp4":
-                                    bitrate = variant.get("bitrate", 0)
-                                    if bitrate > max_bitrate:
-                                        max_bitrate = bitrate
-                                        best_url = variant.get("url")
-                                    elif bitrate == 0 and best_url is None:
-                                        best_url = variant.get("url")
-
-                            if best_url:
-                                video_urls.append(best_url)
-                except json.JSONDecodeError as e:
-                    debug_write_log(
-                        f"Failed to parse unified_card JSON: {e}", debug_option
-                    )
-
-    if image_save_option and "photos" in syndication_data:
-        for photo in syndication_data["photos"]:
-            photo_url = photo.get("url")
-            if photo_url:
-                image_urls.append(photo_url)
+    image_urls = []
+    if image_save_option:
+        image_urls = [
+            photo["url"]
+            for photo in syndication_data.get("photos", [])
+            if photo.get("url")
+        ]
 
     debug_write_log(
         f"Extracted {len(video_urls)} videos and {len(image_urls)} images", debug_option
@@ -667,38 +396,8 @@ def get_tweet_result_from_page(tweet_url):
 def extract_media_from_tweet_result(result):
     """Extract (video_urls, gif_flag, image_urls) from a parsed
     TweetResultByRestId result - same media schema as the Syndication API."""
-    video_urls = []
-    image_urls = []
-    gif_flag = False
-
-    for media in result.get("media_entities2", []):
-        media_type = media.get("type")
-
-        if media_type == "photo":
-            photo_url = media.get("media_url_https")
-            if image_save_option and photo_url:
-                image_urls.append(photo_url)
-            continue
-
-        if media_type not in ("video", "animated_gif"):
-            continue
-        if media_type == "animated_gif":
-            gif_flag = True
-
-        variants = media.get("video_info", {}).get("variants", [])
-        max_bitrate = 0
-        best_url = None
-        for variant in variants:
-            if variant.get("content_type") == "video/mp4":
-                bitrate = variant.get("bitrate", 0)
-                if bitrate > max_bitrate:
-                    max_bitrate = bitrate
-                    best_url = variant.get("url")
-                elif bitrate == 0 and best_url is None:
-                    best_url = variant.get("url")
-
-        if best_url:
-            video_urls.append(best_url)
+    media_entities = result.get("media_entities2", [])
+    video_urls, gif_flag = extract_video_media(media_entities)
 
     # Card-type tweets (promoted/ad tweets) carry their media inside
     # card.legacy.binding_values instead of media_entities2.
@@ -715,33 +414,18 @@ def extract_media_from_tweet_result(result):
             None,
         )
         if unified_card_str:
-            try:
-                unified_card = json.loads(unified_card_str)
-            except json.JSONDecodeError as e:
-                debug_write_log(f"Failed to parse unified_card JSON: {e}", debug_option)
-                unified_card = {}
+            video_urls, card_gif_flag = extract_video_media_from_unified_card(
+                unified_card_str
+            )
+            gif_flag = gif_flag or card_gif_flag
 
-            for media in unified_card.get("media_entities", {}).values():
-                media_type = media.get("type")
-                if media_type == "animated_gif":
-                    gif_flag = True
-                if media_type not in ("video", "animated_gif"):
-                    continue
-
-                variants = media.get("video_info", {}).get("variants", [])
-                max_bitrate = 0
-                best_url = None
-                for variant in variants:
-                    if variant.get("content_type") == "video/mp4":
-                        bitrate = variant.get("bitrate", 0)
-                        if bitrate > max_bitrate:
-                            max_bitrate = bitrate
-                            best_url = variant.get("url")
-                        elif bitrate == 0 and best_url is None:
-                            best_url = variant.get("url")
-
-                if best_url:
-                    video_urls.append(best_url)
+    image_urls = []
+    if image_save_option:
+        image_urls = [
+            media["media_url_https"]
+            for media in media_entities
+            if media.get("type") == "photo" and media.get("media_url_https")
+        ]
 
     debug_write_log(
         f"Extracted {len(video_urls)} videos and {len(image_urls)} images from tweet result",
@@ -751,535 +435,89 @@ def extract_media_from_tweet_result(result):
     return video_urls, gif_flag, image_urls
 
 
-def get_associated_media_id(j, tweet_url):
-    sid = get_tweet_status_id(tweet_url)
-    pattern = (
-        r'"expanded_url"\s*:\s*"https://(?:x\.com|twitter\.com)/[^/]+/status/'
-        + sid
-        + r'/[^"]+",\s*"id_str"\s*:\s*"\d+",'
-    )
-    matches = re.findall(pattern, j)
-    if len(matches) > 0:
-        target = matches[0]
-        target = target[0 : len(target) - 1]  # remove the coma at the end
-        return json.loads("{" + target + "}")["id_str"]
-    return None
+def build_output_base(output_folder_path, file_name, index, count):
+    """Path (without extension) to save the `index`-th of `count` files to.
 
-
-def extract_mp4s(j, tweet_url, target_all_mp4s=False):
-    # pattern looks like https://video.twimg.com/amplify_video/1638969830442237953/vid/1080x1920/lXSFa54mAVp7KHim.mp4?tag=16 or https://video.twimg.com/ext_tw_video/1451958820348080133/pu/vid/720x1280/GddnMJ7KszCQQFvA.mp4?tag=12
-    amplitude_pattern = re.compile(
-        r"(https://video\.twimg\.com/amplify_video/(\d+)/vid/(\d+x\d+)/[^.]+\.mp4\?tag=\d+)"
-    )
-    ext_tw_pattern = re.compile(
-        r"(https://video\.twimg\.com/ext_tw_video/(\d+)/pu/vid/(avc1/)?(\d+x\d+)/[^.]+\.mp4\?tag=\d+)"
-    )
-    # format - https://video.twimg.com/tweet_video/Fvh6brqWAAQhU9p.mp4
-    tweet_video_pattern = re.compile(r'https://video\.twimg\.com/tweet_video/[^"]+')
-
-    # https://video.twimg.com/ext_tw_video/1451958820348080133/pu/pl/b-CiC-gZClIwXgDz.m3u8?tag=12&container=fmp4
-    container_pattern = re.compile(r'https://video\.twimg\.com/[^"]*container=fmp4')
-    media_id = get_associated_media_id(j, tweet_url)
-    matches = amplitude_pattern.findall(j)
-    matches += ext_tw_pattern.findall(j)
-    container_matches = container_pattern.findall(j)
-
-    tweet_video_matches = tweet_video_pattern.findall(j)
-
-    if len(matches) == 0 and len(tweet_video_matches) > 0:
-        return tweet_video_matches
-
-    results = {}
-
-    for match in matches:
-        url, tweet_id, _, resolution = match
-        if tweet_id not in results:
-            results[tweet_id] = {"resolution": resolution, "url": url}
-        else:
-            # if we already have a higher resolution video, then don't overwrite it
-            my_dims = [int(x) for x in resolution.split("x")]
-            their_dims = [int(x) for x in results[tweet_id]["resolution"].split("x")]
-
-            if my_dims[0] * my_dims[1] > their_dims[0] * their_dims[1]:
-                results[tweet_id] = {"resolution": resolution, "url": url}
-
-    if media_id:
-        all_urls = []
-        for twid in results:
-            all_urls.append(results[twid]["url"])
-        all_urls += container_matches
-
-        url_with_media_id = []
-        for url in all_urls:
-            if url.__contains__(media_id):
-                url_with_media_id.append(url)
-
-        if len(url_with_media_id) > 0:
-            return url_with_media_id
-
-    if len(container_matches) > 0 and not target_all_mp4s:
-        return container_matches
-
-    if target_all_mp4s:
-        urls = [x["url"] for x in results.values()]
-        urls += container_matches
-        return urls
-
-    return [x["url"] for x in results.values()]
-
-
-def download_parts(url, output_filename):
-    resp = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
-
-    # container begins with / ends with fmp4 and has a resolution in it we want to capture
-    pattern = re.compile(r"(/[^\n]*/(\d+x\d+)/[^\n]*container=fmp4)")
-
-    matches = pattern.findall(resp.text)
-
-    max_res = 0
-    max_res_url = None
-
-    for match in matches:
-        url, resolution = match
-        width, height = resolution.split("x")
-        res = int(width) * int(height)
-        if res > max_res:
-            max_res = res
-            max_res_url = url
-
-    if not (max_res_url is not None):
-        raise TwitterVideoDLError(
-            f"Could not find a url to download from.  Make sure you are using the correct url.  If you are, then file a GitHub issue and copy and paste this message.  Tweet url: {url}"
-        )
-
-    video_part_prefix = "https://video.twimg.com"
-
-    resp = requests.get(
-        video_part_prefix + max_res_url, stream=True, timeout=REQUEST_TIMEOUT
-    )
-
-    mp4_pattern = re.compile(r"(/[^\n]*\.mp4)")
-    mp4_parts = mp4_pattern.findall(resp.text)
-
-    if not (len(mp4_parts) == 1):
-        raise TwitterVideoDLError(
-            f"There should be exactly 1 mp4 container at this point.  Instead, found {len(mp4_parts)}.  Please open a GitHub issue and copy and paste this message into it.  Tweet url: {url}"
-        )
-
-    mp4_url = video_part_prefix + mp4_parts[0]
-
-    m4s_part_pattern = re.compile(r"(/[^\n]*\.m4s)")
-    m4s_parts = m4s_part_pattern.findall(resp.text)
-
-    with open(output_filename, "wb") as f:
-        r = requests.get(mp4_url, stream=True, timeout=REQUEST_TIMEOUT)
-        for chunk in iter_response_content(r):
-            f.write(chunk)
-
-        for part in m4s_parts:
-            part_url = video_part_prefix + part
-            r = requests.get(part_url, stream=True, timeout=REQUEST_TIMEOUT)
-            for chunk in iter_response_content(r):
-                f.write(chunk)
-
-    return True
-
-
-def repost_check(j, exclude_replies=True):
-    """Find the original tweet URL(s) for any reposted video in `j` (raw
-    GraphQL response text), identified by a "source_status_id_str" field.
-
-    With exclude_replies=True (default), only checks the focal tweet and
-    returns a single URL or None. With False, also scans replies and
-    returns a deduplicated list of URLs (possibly empty).
+    An empty `file_name` falls back to "output"; with more than one file a
+    "_<index>" suffix keeps them apart.
     """
+    stem = file_name or "output"
+    if count > 1:
+        stem = f"{stem}_{index}"
+    return f"{output_folder_path}/{stem}"
+
+
+def download_file(url, output_file_name, label):
+    """Stream `url` into `output_file_name`. Returns whether it succeeded;
+    `label` ("Image"/"Video") is only used in the messages printed."""
+    response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
     try:
-        reply_index = j.index('"conversationthread-')
-    except ValueError:
-        reply_index = len(j)  # no replies in this response
-    if exclude_replies:
-        j = j[0:reply_index]
+        if response.status_code == 200:
+            with open(output_file_name, "wb") as f:
+                for chunk in iter_response_content(response):
+                    f.write(chunk)
+            print(f"{label} {output_file_name} downloaded successfully.")
+            return True
 
-    source_status_pattern = r'"source_status_id_str"\s*:\s*"\d+"'
-    matches = re.findall(source_status_pattern, j)
-
-    if len(matches) > 0 and exclude_replies:
-        ssid = json.loads("{" + matches[0] + "}")["source_status_id_str"]
-        expanded_url_pattern = (
-            r'"expanded_url"\s*:\s*"https://(?:x\.com|twitter\.com)/[^/]+/status/'
-            + ssid
-            + '[^"]+"'
+        print(
+            f"Failed to download {label.lower()} from {url}. Status code: {response.status_code}"
         )
-        matches2 = re.findall(expanded_url_pattern, j)
-        if len(matches2) > 0:
-            return json.loads("{" + matches2[0] + "}")["expanded_url"]
-
-    if not exclude_replies:
-        ssids = {
-            json.loads("{" + match + "}")["source_status_id_str"] for match in matches
-        }
-        for ssid in ssids:
-            expanded_url_pattern = (
-                r'"expanded_url"\s*:\s*"https://(?:x\.com|twitter\.com)/[^/]+/status/'
-                + ssid
-                + '[^"]+"'
-            )
-            matches2 = re.findall(expanded_url_pattern, j)
-            if len(matches2) > 0:
-                status_urls = {
-                    json.loads("{" + match + "}")["expanded_url"] for match in matches2
-                }
-                return list(status_urls)
-
-    return None
-
-
-def download_video(tweet_url, output_file, target_all_videos=False):
-    validate_tweet_url(tweet_url)
-    output_file = sanitize_filename(output_file)
-
-    try:
-        syndication_data = get_tweet_details_syndication(tweet_url)
-        video_urls, _, _ = extract_media_from_syndication(syndication_data)
-        mp4s = video_urls if video_urls else []
-    except Exception as e:
-        debug_write_log(
-            f"Syndication API failed: {e}. Falling back to GraphQL API.", debug_option
+        print(
+            f"If you are using the correct Twitter URL this suggests a bug in the script. Please open a GitHub issue and copy and paste this message. Tweet url: {url}"
         )
-        bearer_token, guest_token = get_tokens(tweet_url)
-        resp = get_tweet_details(tweet_url, guest_token, bearer_token)
-        mp4s = extract_mp4s(resp.text, tweet_url, target_all_videos)
-    # A thread can yield multiple mp4s; we only ever use the first.
-
-    if target_all_videos:
-        video_counter = 1
-        original_urls = repost_check(resp.text, exclude_replies=False)
-
-        if len(original_urls) > 0:
-            for url in original_urls:
-                download_video(
-                    url, output_file.replace(".mp4", f"_{video_counter}.mp4")
-                )
-                video_counter += 1
-            if len(mp4s) > 0:
-                for mp4 in mp4s:
-                    output_file = output_file.replace(".mp4", f"_{video_counter}.mp4")
-                    if "container" in mp4:
-                        download_parts(mp4, output_file)
-
-                    else:
-                        r = requests.get(mp4, stream=True, timeout=REQUEST_TIMEOUT)
-                        with open(output_file, "wb") as f:
-                            for chunk in iter_response_content(r):
-                                f.write(chunk)
-                    video_counter += 1
-    else:
-        original_url = repost_check(resp.text)
-
-        if original_url:
-            download_video(original_url, output_file)
-        else:
-            if not (len(mp4s) > 0):
-                raise TwitterVideoDLError(
-                    f"Could not find any mp4s to download.  Make sure you are using the correct url.  If you are, then file a GitHub issue and copy and paste this message.  Tweet url: {tweet_url}"
-                )
-
-            mp4 = mp4s[0]
-            if "container" in mp4:
-                download_parts(mp4, output_file)
-            else:
-                r = requests.get(mp4, stream=True, timeout=REQUEST_TIMEOUT)
-                with open(output_file, "wb") as f:
-                    for chunk in iter_response_content(r):
-                        f.write(chunk)
-
-
-def create_video_urls(json_data):
-    data = json.loads(json_data)
-
-    gif_ptn = False
-    media_list = None
-
-    if debug_option:
-        debug_write_log(f"JSON data keys: {data.keys()}", debug_option)
-        if "data" in data:
-            debug_write_log(f"data keys: {data['data'].keys()}", debug_option)
-            if "tweetResult" in data["data"]:
-                debug_write_log(
-                    f"tweetResult keys: {data['data']['tweetResult'].keys()}",
-                    debug_option,
-                )
-
-    try:
-        media_list = data["data"]["tweetResult"]["result"]["card"]["legacy"][
-            "binding_values"
-        ]
-        debug_write_log(
-            f"Found media_list in card binding_values: {media_list}", debug_option
-        )
-    except KeyError as e:
-        debug_write_log(f"KeyError in card binding_values: {e}", debug_option)
-
-    try:
-        media_list = data["data"]["tweetResult"]["result"]["legacy"]["entities"][
-            "media"
-        ]
-        debug_write_log(
-            f"Found media_list in entities media: {media_list}", debug_option
-        )
-    except KeyError as e:
-        debug_write_log(f"KeyError in entities media: {e}", debug_option)
-
-    if media_list is None:
-        try:
-            media_list = data["data"]["tweetResult"]["result"]["legacy"][
-                "extended_entities"
-            ]["media"]
-            debug_write_log(
-                f"Found media_list in extended_entities: {media_list}", debug_option
-            )
-        except KeyError as e:
-            debug_write_log(f"KeyError in extended_entities: {e}", debug_option)
-
-    debug_write_log(f"Final media_list: {media_list}", debug_option)
-
-    img_urls = []
-    if media_list is not None:
-        img_urls = get_img_url(media_list)
-    else:
-        debug_write_log("media_list is None, skipping image extraction", debug_option)
-
-    if media_list:
-        if "video_info" in media_list[0]:
-            video_url_list, gif_ptn = get_non_card_type_extended_entities_vid_urls(
-                media_list
-            )
-        elif media_list[0].get("type") == "photo":
-            video_url_list, gif_ptn = get_non_card_type_entities_vid_urls(media_list)
-        else:
-            video_url_list = get_card_type_vid_url(media_list)
-    else:
-        video_url_list = []
-        debug_write_log("No video found in media_list", debug_option)
-
-    return video_url_list, gif_ptn, img_urls
-
-
-def get_img_url(media_list):
-    img_urls = []
-
-    if media_list is None:
-        debug_write_log("media_list is None in get_img_url", debug_option)
-        return img_urls
-
-    for media in media_list:
-        media_url = media.get("media_url_https")
-        media_type = media.get("type")
-        if (
-            media_url
-            and media_url.startswith("https://pbs.twimg.com/media")
-            and media_type == "photo"
-        ):
-            img_urls.append(media_url)
-
-    debug_write_log(f"Found {len(img_urls)} images", debug_option)
-    return img_urls
+        return False
+    finally:
+        response.close()
 
 
 def get_img(urls, file_name, output_folder_path):
     file_name = sanitize_filename(file_name)
     os.makedirs(output_folder_path, exist_ok=True)
-    num = len(urls)
     for i, url in enumerate(urls, start=1):
-        if file_name == "":
-            if num > 1:
-                save_filename = f"output_{i}"
-                filename = f"{output_folder_path}/{save_filename}]"
-            else:
-                save_filename = "output"
-                filename = f"{output_folder_path}/{save_filename}"
-        else:
-            if num > 1:
-                save_filename = f"{file_name}_{i}"
-                filename = f"{output_folder_path}/{save_filename}"
-            else:
-                save_filename = file_name
-                filename = f"{output_folder_path}/{save_filename}"
-
+        filename = build_output_base(output_folder_path, file_name, i, len(urls))
         output_file_name = f"{filename}.jpg"
 
         if os.path.exists(output_file_name) and not confirm_overwrite(output_file_name):
             print("Exit the program.")
             return
 
-        response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
-        try:
-            if response.status_code == 200:
-                with open(output_file_name, "wb") as f:
-                    for chunk in iter_response_content(response):
-                        f.write(chunk)
-                    print(f"Image {output_file_name} downloaded successfully.")
-            else:
-                print(
-                    f"Failed to download image from {url}. Status code: {response.status_code}"
-                )
-                print(
-                    f"If you are using the correct Twitter URL this suggests a bug in the script. Please open a GitHub issue and copy and paste this message. Tweet url: {url}"
-                )
-        finally:
-            response.close()
+        download_file(url, output_file_name, "Image")
 
 
-def get_card_type_vid_url(data):
-    highest_resolution_url = None
-    highest_resolution_bitrate = 0
-    video_url_list = []
-
-    for item in data:
-        value = item.get("value")
-        if value and value.get("string_value"):
-            string_value = value["string_value"]
-            try:
-                json_value = json.loads(string_value)
-                media_entities = json_value.get("media_entities")
-                if media_entities:
-                    for _, media_info in media_entities.items():
-                        video_info = media_info.get("video_info")
-                        if video_info:
-                            variants = video_info.get("variants")
-                            if variants:
-                                for variant in variants:
-                                    content_type = variant.get("content_type")
-                                    if content_type == "video/mp4":
-                                        bitrate = variant.get("bitrate", 0)
-                                        if bitrate > highest_resolution_bitrate:
-                                            highest_resolution_bitrate = bitrate
-                                            highest_resolution_url = variant["url"]
-            except json.JSONDecodeError:
-                continue
-
-    if highest_resolution_url:
-        video_url_list.append(highest_resolution_url)
-
-    return video_url_list
-
-
-def get_non_card_type_entities_vid_urls(media_list):
-    video_url_list = []
-    gif_ptn = False
-
-    if media_list:
-        for media_item in media_list:
-            video_info = media_item.get("video_info")
-            if not video_info:
-                continue
-
-            variants = video_info.get("variants")
-            if not variants:
-                continue
-
-            video_url = None
-            max_bitrate = 0
-
-            for variant in variants:
-                if variant.get("bitrate") and variant["bitrate"] > max_bitrate:
-                    max_bitrate = variant["bitrate"]
-                    video_url = variant["url"]
-                elif variant.get("bitrate") == 0:  # gif case
-                    video_url = variant["url"]
-                    gif_ptn = True
-
-            if video_url:
-                video_url_list.append(video_url)
-    return video_url_list, gif_ptn
-
-
-def get_non_card_type_extended_entities_vid_urls(media_list):
-    video_url_list = []
-    gif_ptn = False
-
-    if media_list:
-        for media_item in media_list:
-            video_info = media_item.get("video_info")
-            if not video_info:
-                continue
-
-            variants = video_info.get("variants")
-            if not variants:
-                continue
-
-            video_url = None
-            max_bitrate = 0
-
-            for variant in variants:
-                if variant.get("bitrate") and variant["bitrate"] > max_bitrate:
-                    max_bitrate = variant["bitrate"]
-                    video_url = variant["url"]
-                elif variant.get("bitrate") == 0:  # gif case
-                    video_url = variant["url"]
-                    gif_ptn = True
-
-            if video_url:
-                video_url_list.append(video_url)
-    return video_url_list, gif_ptn
+def convert_mp4_to_gif(filename):
+    """Convert `<filename>.mp4` to `<filename>.gif` with ffmpeg, then remove the mp4."""
+    command = [
+        "ffmpeg",
+        "-i",
+        safe_media_path(f"{filename}.mp4"),
+        safe_media_path(f"{filename}.gif"),
+        "-loglevel",
+        ffmpeg_loglevel,
+    ]
+    subprocess.run(command)
+    os.remove(f"{filename}.mp4")
+    print(f"Video Convert Success(mp4 to gif): {filename}.gif")
 
 
 def download_videos(video_urls, output_file, output_folder_path, gif_ptn):
     output_file = sanitize_filename(output_file)
     os.makedirs(output_folder_path, exist_ok=True)
-    num = len(video_urls)
 
     for i, video_url in enumerate(video_urls, start=1):
-        if output_file == "":
-            if num > 1:
-                save_filename = f"output_{i}"
-                filename = f"{output_folder_path}/{save_filename}"
-            else:
-                save_filename = "output"
-                filename = f"{output_folder_path}/{save_filename}"
-        else:
-            if num > 1:
-                save_filename = f"{output_file}_{i}"
-                filename = f"{output_folder_path}/{save_filename}"
-            else:
-                save_filename = output_file
-                filename = f"{output_folder_path}/{save_filename}"
-
+        filename = build_output_base(
+            output_folder_path, output_file, i, len(video_urls)
+        )
         output_file_name = f"{filename}.mp4"
+
         if os.path.exists(output_file_name) and not confirm_overwrite(output_file_name):
             print("Exit the program.")
             return
 
-        response = requests.get(video_url, stream=True, timeout=REQUEST_TIMEOUT)
-        try:
-            if response.status_code == 200:
-                with open(output_file_name, "wb") as f:
-                    for chunk in iter_response_content(response):
-                        f.write(chunk)
-                    print(f"Video {output_file_name} downloaded successfully.")
-            else:
-                print(
-                    f"Failed to download video from {video_url}. Status code: {response.status_code}"
-                )
-                print(
-                    f"If you are using the correct Twitter URL this suggests a bug in the script. Please open a GitHub issue and copy and paste this message. Tweet url: {video_url}"
-                )
-        finally:
-            response.close()
+        downloaded = download_file(video_url, output_file_name, "Video")
 
-        if gif_ptn:
-            if convert_gif_flag:
-                command = [
-                    "ffmpeg",
-                    "-i",
-                    safe_media_path(f"{filename}.mp4"),
-                    safe_media_path(f"{filename}.gif"),
-                    "-loglevel",
-                    ffmpeg_loglevel,
-                ]
-                subprocess.run(command)
-                os.remove(f"{filename}.mp4")
-                print(f"Video Convert Success(mp4 to gif): {filename}.gif")
+        if downloaded and gif_ptn and convert_gif_flag:
+            convert_mp4_to_gif(filename)
+
     if image_save_option:
         print("All videos(gifs) & images downloaded successfully.")
     else:

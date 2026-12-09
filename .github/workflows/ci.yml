@@ -9,7 +9,6 @@ on:
       - 'tests/**'
       - 'ci/**'
       - 'twitter-video-dl-for-sc.py'
-      - 'twitter-video-dl.py'
       - 'twitter-video-dl-server.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -50,10 +49,46 @@ jobs:
         run: uv sync --extra dev --frozen
 
       - name: Ruff check
-        run: uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+        run: uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 
       - name: Ruff format check
-        run: uv run ruff format --check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+        run: uv run ruff format --check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
+
+  # Offline unit tests: every HTTP call and ffmpeg run is faked, so this
+  # doesn't depend on X at all. Coverage must stay at 100% (line + branch,
+  # enforced by fail_under in pyproject.toml).
+  test-unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra dev --frozen
+
+      - name: Run unit tests with coverage
+        run: >
+          uv run pytest tests/unit
+          --cov --cov-report=term-missing --cov-report=html --cov-report=xml
+          --html=reports/report.html --self-contained-html
+
+      - name: Upload test reports
+        if: ${{ !cancelled() && matrix.python-version == '3.13' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: reports/
+          retention-days: 14
 
   # Syndication API is the primary, reliable download path - required to pass.
   test-syndication:

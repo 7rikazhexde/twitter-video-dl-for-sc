@@ -4,7 +4,7 @@ This project is based on the original code of the [inteoryx / twitter-video-dl](
 
 **Key Features:**
 
-- **Dual-API Strategy**: Uses Syndication API (primary, no authentication required) with GraphQL API + curl-cffi fallback for maximum reliability
+- **Dual-API Strategy**: Uses Syndication API (primary, no authentication required) with a fallback that reads the tweet data X embeds in the tweet page (curl-cffi), for maximum reliability
 - **TLS Fingerprint Handling**: curl-cffi with browser impersonation to avoid X (Twitter) TLS fingerprint blocking
 - **Card-Type Video Support**: Downloads videos from promoted/ad tweets
 - **iOS Shortcuts Integration**: Optimized for iOS Shortcuts workflow
@@ -30,12 +30,14 @@ This project is based on the original code of the [inteoryx / twitter-video-dl](
       - [Option 1: Using uv (Recommended)](#option-1-using-uv-recommended)
       - [Option 2: Using pip and venv](#option-2-using-pip-and-venv)
     - [Development Commands](#development-commands)
-  - [API Approach \& Auto Retry Feature](#api-approach--auto-retry-feature)
+  - [API Approach](#api-approach)
     - [Dual-API Strategy](#dual-api-strategy)
-    - [Auto Retry Feature](#auto-retry-feature)
   - [Supported Tweet Types](#supported-tweet-types)
   - [Test-Environment For twitter-video-dl-for-sc](#test-environment-for-twitter-video-dl-for-sc)
+    - [Test Files](#test-files)
+    - [Test Reports](#test-reports)
     - [Usage](#usage-1)
+    - [What the Network Tests Check](#what-the-network-tests-check)
 
 ## Demo (Shortcuts)
 
@@ -308,7 +310,11 @@ just rufffix            # Fix code issues automatically
 just format             # Format code
 
 # Testing
-just test               # Run tests
+just test               # Run all tests (offline unit tests + network tests)
+just test-unit          # Run offline unit tests only (fast, no network)
+just test-network       # Run network tests only (talk to X for real)
+just testmon            # Run only the unit tests affected by your changes
+just cov                # Unit tests + 100% coverage check + HTML reports
 
 # Environment management
 just install            # Install all dependencies
@@ -337,12 +343,16 @@ If you don't have `just` installed, you can use `uv` directly:
 
 ```bash
 # Code quality
-uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
-uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci --fix
-uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
+uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci --fix
+uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 
 # Testing
-uv run pytest tests/
+uv run pytest tests/                     # All tests
+uv run pytest tests/unit                 # Offline unit tests only
+uv run pytest -m network                 # Network tests only
+uv run pytest --testmon tests/unit       # Only tests affected by changes
+uv run pytest tests/unit --cov --cov-report=html --html=reports/report.html --self-contained-html
 
 # Pre-commit
 uv run pre-commit run --all-files
@@ -367,9 +377,9 @@ source .venv/bin/activate
 # .venv\Scripts\activate
 
 # Code quality
-ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
-ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci --fix
-ruff format twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
+ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci --fix
+ruff format twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 
 # Testing
 pytest tests/
@@ -383,7 +393,7 @@ pip install --upgrade -r requirements-dev.txt
 
 </details>
 
-## API Approach & Auto Retry Feature
+## API Approach
 
 ### Dual-API Strategy
 
@@ -395,19 +405,10 @@ This project uses a two-tier API approach for maximum reliability:
    - More stable and reliable
    - Supports regular videos, GIFs, and card-type videos (promoted/ad tweets)
 
-2. **GraphQL API (Fallback)**
-   - Endpoint: `twitter.com/i/api/graphql`
-   - Used when Syndication API fails
-   - Requires bearer token and guest token
+2. **Embedded tweet page data (Fallback)**
+   - Used when the Syndication API fails
+   - Fetches the tweet page itself: X server-renders the `TweetResultByRestId` GraphQL result into the page, so no bearer/guest token or extra API call is needed
    - Uses curl-cffi with Chrome 110 browser impersonation to avoid TLS fingerprint blocking
-   - Dynamic Query ID extraction from main.js for automatic adaptation to X API changes
-
-### Auto Retry Feature
-
-> [!NOTE]
-> **This feature applies to the GraphQL API fallback method.**
-
-From time to time, every week or so, Twitter will add some new request parameters that they expect from callers asking for their content. Twitter refers to these as "features" or "variables". The twitter-video-dl script will try to detect when a new feature or variable has been added and automatically accommodate the new element. This is not foolproof though. It's possible the script will fail with an error message. If it does, please open an issue (or send a PR).
 
 ## Supported Tweet Types
 
@@ -433,26 +434,36 @@ twitter-video-dl-for-sc uses ffmpeg for saving videos. We provide comprehensive 
 
 ### Test Files
 
-1. **`test_syndication_api.py`** - Syndication API unit tests (5 tests)
-2. **`test_graphql_api.py`** - GraphQL API unit tests (7 tests)
-3. **`test_comprehensive_comparison.py`** - Full test suite using test_data.toml (34 test cases total)
-   - Tests Syndication API with all 17 test_data.toml cases
-   - Tests GraphQL API with all 17 test_data.toml cases
+Tests are split into **offline unit tests** and **network tests**:
+
+1. **`tests/unit/`** - Offline unit tests (no network: HTTP and ffmpeg are faked)
+   - Cover normal and error cases of every function, the CLI and the server
+   - Required to keep **100% line and branch coverage** (`fail_under = 100` in `pyproject.toml`)
+2. **Network tests** (marked `network`) - talk to X for real
+   - `test_syndication_api.py` - Syndication API (5 tests)
+   - `test_graphql_api.py` - Fallback method, embedded tweet page data (5 tests)
+   - `test_comprehensive_comparison.py` - Both methods against all 17 `test_data.toml` cases
+
+### Test Reports
+
+- **Coverage** ([pytest-cov](https://github.com/pytest-dev/pytest-cov)) and **test results** ([pytest-html](https://github.com/pytest-dev/pytest-html)) of the unit tests are published to GitHub Pages on every push to `main`: <https://7rikazhexde.github.io/twitter-video-dl-for-sc/>
+- Locally, `just cov` writes them to `reports/coverage/index.html` and `reports/report.html`.
+- [pytest-testmon](https://testmon.org/) (`just testmon`) re-runs only the unit tests affected by your changes since the last run.
 
 ### Usage
 
 If you get an error with the specified URL, please register an issue. If you want to test individually, you can test in advance by adding the URL of the post where the video was posted to [test_data.toml](./tests/test_data.toml).
 
 > [!NOTE]
-> **Testing with uv**: `uv sync --extra dev` then `uv run pytest` or `just test`
+> **Testing with uv**: `uv sync --extra dev` then `uv run pytest` or `just test` (`just test-unit` for offline tests only)
 > **Testing with pip**: `pip install -r requirements-dev.txt` then `pytest tests/`
 
 > [!IMPORTANT]
-> When running full tests with `just test`, ensure that both `"save_option": true` and `"debug_option": true` in [settings.json](./src/twitter_video_dl/settings.json) for comprehensive test coverage.
+> When running the network tests (`just test` / `just test-network`), ensure that `"save_option": true` in [settings.json](./src/twitter_video_dl/settings.json) so that image and video mixed posts are tested properly. The offline unit tests don't depend on settings.json values.
 
-### Test Coverage
+### What the Network Tests Check
 
-All tests validate:
+All network tests validate:
 
 - Video/GIF downloads
 - Image downloads (when enabled)

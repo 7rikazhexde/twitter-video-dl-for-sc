@@ -24,7 +24,11 @@ just setup              # Setup development environment
 just ruffcheck          # Check code with ruff
 just rufffix            # Fix code issues automatically
 just format             # Format code
-just test               # Run tests (requires settings.json image.save_option=true)
+just test               # Run all tests (unit + network; network needs settings.json image.save_option=true)
+just test-unit          # Offline unit tests only (fast, no network)
+just test-network       # Network tests only (talk to X for real)
+just testmon            # Only the unit tests affected by changes (pytest-testmon)
+just cov                # Unit tests + 100% coverage check + HTML reports in reports/
 just pre-commit         # Run pre-commit hooks
 just update             # Update dependencies
 just prepare-release 0.2.13  # Prepare for release
@@ -34,9 +38,12 @@ just prepare-release 0.2.13  # Prepare for release
 
 ```bash
 uv sync --extra dev                                           # Install dependencies
-uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci --fix
-uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
-uv run pytest tests/
+uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci --fix
+uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
+uv run pytest tests/                    # all tests
+uv run pytest tests/unit                # offline unit tests
+uv run pytest --testmon tests/unit      # only tests affected by changes
+uv run pytest tests/unit --cov          # coverage (fails under 100%)
 uv run pre-commit run --all-files
 ```
 
@@ -44,8 +51,8 @@ uv run pre-commit run --all-files
 
 ```bash
 source .venv/bin/activate  # Activate venv first
-ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci --fix
-ruff format twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci --fix
+ruff format twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 pytest tests/
 ```
 
@@ -75,15 +82,13 @@ uv run python twitter-video-dl-server.py
 ```bash
 src/twitter_video_dl/
 ├── twitter_video_dl.py    # Core video download logic
-├── settings.json          # Configuration (gif, ffmpeg, image, debug)
-└── RequestDetails.json    # Twitter API features/variables (auto-updated)
+└── settings.json          # Configuration (gif, ffmpeg, image, debug)
 ```
 
 ### Entry Points
 
 1. **CLI**: `twitter-video-dl-for-sc.py` - Main CLI entry point
 2. **Server**: `twitter-video-dl-server.py` - HTTP server for browser extension
-3. **Legacy CLI**: `twitter-video-dl.py` - Wrapper for original functionality
 
 ### API Approach
 
@@ -95,20 +100,11 @@ The application uses a dual-API strategy for maximum reliability:
    - Supports regular videos, GIFs, and card-type videos (promoted/ad tweets)
 
 2. **Fallback**: the tweet's own page
-   - Used when Syndication API fails or returns no videos
+   - Used when the Syndication API request fails (raises); a successful response with no videos does not fall back
    - No bearer/guest token or extra API call needed - X server-renders the
      `TweetResultByRestId` GraphQL result directly into the tweet page as a
      Relay record, so the fallback just parses that out of the HTML
    - Uses curl-cffi with Chrome 110 browser impersonation to avoid TLS fingerprint blocking
-
-   > **Note**: an older fallback (`get_tokens()`/`get_tweet_details()`/
-   > `create_video_urls()`) scraped a bearer token out of a `main.js` file
-   > referenced by a blank "tweet not found" placeholder page. X's frontend
-   > no longer serves that placeholder-and-redirect flow or that `main.js`
-   > URL pattern at all, so that code path is defunct and unused by
-   > `download_video_for_sc()`. It's still used by the legacy
-   > `download_video()`/`twitter-video-dl.py` entry point, which is
-   > correspondingly untested and not expected to work currently.
 
 ### Key Functions in `twitter_video_dl.py`
 
@@ -126,20 +122,18 @@ The application uses a dual-API strategy for maximum reliability:
   - Supports regular videos from `media_entities2`
   - Supports card-type videos from `card.legacy.binding_values` (promoted/ad tweets)
 
+**Shared media helpers** (both methods use the same media schema):
+
+- `select_best_mp4_url(variants)`: Highest-bitrate `video/mp4` variant (a bitrate-less variant, as GIFs have, only as a fallback)
+- `extract_video_media(media_items)`: `(video_urls, gif_flag)` for video/animated_gif entries
+- `extract_video_media_from_unified_card(unified_card_str)`: Same, from a card's unified_card JSON
+
 **Common Functions:**
 
-- `download_video_for_sc(tweet_url, output_file, output_folder_path)`: Main entry point for shortcuts (tries Syndication API first, falls back to GraphQL)
-- `download_videos(video_urls, ...)`: Downloads videos with optional GIF conversion via FFmpeg
+- `download_video_for_sc(tweet_url, output_file, output_folder_path)`: Main entry point for shortcuts (tries Syndication API first, falls back to the embedded tweet page data)
+- `download_videos(video_urls, ...)`: Downloads videos with optional GIF conversion via FFmpeg (`convert_mp4_to_gif()`; skipped if the download failed)
 - `get_img(urls, ...)`: Downloads images if `image.save_option` is enabled
-
-### Auto-Retry Mechanism (legacy GraphQL fallback)
-
-The unused legacy `get_tweet_details()` function includes smart retry logic (max 10 attempts) that:
-
-- Detects missing Twitter API "features" or "variables" from 400 errors
-- Automatically adds required parameters to the request
-- Updates `RequestDetails.json` on successful retry
-- This handled Twitter's frequent API parameter changes, back when that endpoint was reachable this way
+- `build_output_base()` / `download_file()`: Output naming (`output`, `output_1`, ... or `<name>_<n>`) and streaming a URL to disk, shared by the two above
 
 ### Configuration (`settings.json`)
 
@@ -176,7 +170,7 @@ The unused legacy `get_tweet_details()` function includes smart retry logic (max
 
 **Fallback Flow (embedded tweet page data):**
 
-Used when Syndication API fails or returns no videos:
+Used when the Syndication API request fails:
 
 1. Normalize URL (twitter.com → x.com) and validate its host
 2. Fetch the tweet page with curl-cffi (Chrome 110 impersonation)
@@ -189,27 +183,32 @@ Used when Syndication API fails or returns no videos:
 
 ## Testing
 
-Tests are located in `tests/` and use `pytest`. Test URLs are defined in `tests/test_data.toml`.
+Tests are located in `tests/` and use `pytest`.
 
-### Test Files
+### Offline unit tests (`tests/unit/`)
 
-1. **`test_syndication_api.py`** - Syndication API unit tests (5 tests)
-2. **`test_graphql_api.py`** - Fallback method unit tests (embedded tweet page data, 5 tests)
-3. **`test_comprehensive_comparison.py`** - Full test suite using test_data.toml (34 test cases total)
-   - Tests Syndication API with all 17 test_data.toml cases
-   - Tests the fallback method with all 17 test_data.toml cases
+- No network: `conftest.py`'s `fake_http` fixture replaces the module's `requests` with `FakeRequests` (queued `FakeResponse`s), and ffmpeg (`subprocess.run`) is faked too
+- Settings normally read from `settings.json` are set per test with the `settings` fixture (it monkeypatches the module globals)
+- The CLI and server scripts are run with `runpy`
+- **Coverage must stay at 100% (line + branch)**: `[tool.coverage.*]` in `pyproject.toml` sets `branch = true` and `fail_under = 100`. Add unit tests for every new branch, normal and error cases alike
+- CI job `test-unit` runs them on Python 3.11-3.13; `.github/workflows/test-report.yml` publishes the coverage (pytest-cov) and test results (pytest-html) to GitHub Pages on every push to main
+- `just testmon` (pytest-testmon) re-runs only the tests affected by changes. It keeps its data in `.testmondata` (git-ignored). Select tests by path (`tests/unit`), not with `-m`: with `-m`, testmon doesn't deselect anything
+
+### Network tests (marked `network`)
+
+These talk to X for real; test URLs are defined in `tests/test_data.toml`.
+
+1. **`test_syndication_api.py`** - Syndication API (5 tests)
+2. **`test_graphql_api.py`** - Fallback method (embedded tweet page data, 5 tests)
+3. **`test_comprehensive_comparison.py`** - Both methods against all 17 test_data.toml cases
 
 ```bash
-# Run all tests
-uv run pytest tests/
-
-# Run specific test file
-uv run pytest tests/test_syndication_api.py
-uv run pytest tests/test_graphql_api.py
-uv run pytest tests/test_comprehensive_comparison.py
+uv run pytest tests/unit          # offline unit tests
+uv run pytest -m network          # network tests
+uv run pytest tests/              # everything
 ```
 
-**Test cleanup**: `teardown_function()` automatically removes `tests/output/` after each test.
+**Test cleanup**: `teardown_function()` automatically removes `tests/output/` after each network test.
 
 ## Version Management
 
@@ -245,7 +244,8 @@ Configured in `.pre-commit-config.yaml`:
    - Update `extract_media_from_tweet_result()` to handle new JSON structure
    - Add test case to `tests/test_data.toml`
 
-3. Run tests to verify: `uv run pytest tests/`
+3. Add unit tests in `tests/unit/` so coverage stays at 100%
+4. Run tests to verify: `uv run pytest tests/unit --cov` and `uv run pytest -m network`
 
 ### Handling API changes
 
@@ -255,14 +255,11 @@ Configured in `.pre-commit-config.yaml`:
 2. Adjust JSON parsing in `extract_media_from_syndication()`
 3. Test with various tweet types
 
-**GraphQL API changes:**
+**Fallback (embedded tweet page data) changes:**
 
-1. Query ID is dynamically extracted from main.js at runtime
-2. Automatic adaptation to X (Twitter) Query ID changes without manual updates
-3. If Query ID extraction fails, check and update the regex pattern in `get_tokens()` function
-4. If `RequestDetails.json` needs changes, edit features/variables
-5. The auto-retry mechanism will update it if Twitter rejects the request
-6. Commit updated `RequestDetails.json` if changes are successful
+1. If X changes how it embeds the result, update `get_tweet_result_from_page()` (the `name:"TweetResultByRestId"` lookup and `RELAY_RESULT_PATTERN`)
+2. Adjust JSON parsing in `extract_media_from_tweet_result()`
+3. Update the fake page in `tests/unit/test_fetch.py` (`page_with_result()`) to match
 
 ### Adding configuration options
 
@@ -276,7 +273,6 @@ Configured in `.pre-commit-config.yaml`:
 - **Fallback method (embedded tweet page data)**:
   - Requires curl-cffi for TLS fingerprint handling (falls back to standard requests if unavailable)
   - Depends on X continuing to embed the `TweetResultByRestId` Relay result in the tweet page; if X changes that rendering approach, `get_tweet_result_from_page()`'s extraction pattern will need updating
-  - The older `get_tokens()`/`get_tweet_details()`/`create_video_urls()` path (scraping a bearer token from `main.js`) is defunct against X's current frontend and unused by `download_video_for_sc()` - see the API Approach section
 - Browser extension only tested on Chrome/Brave
 - iOS Shortcuts only tested on iPhone/iPad (not Mac)
 - Requires FFmpeg for GIF conversion (not needed for iOS Shortcuts with a-Shell)
