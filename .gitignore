@@ -49,6 +49,8 @@ coverage.xml
 *.cover
 *.py,cover
 .hypothesis/
+.testmondata*
+reports/
 .pytest_cache/
 .ruff_cache/
 

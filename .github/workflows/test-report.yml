@@ -1,0 +1,84 @@
+name: Test report
+
+# Publishes the unit tests' coverage report (pytest-cov) and test results
+# (pytest-html) to GitHub Pages for every push to main.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'ci/test-report-index.html'
+      - 'twitter-video-dl-for-sc.py'
+      - 'twitter-video-dl-server.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/test-report.yml'
+  workflow_dispatch:
+
+# Only one deployment at a time; don't cancel one that has started.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra dev --frozen
+
+      # Publish the report even if a test fails or coverage drops, so the
+      # page shows what broke; the job still fails afterwards.
+      - name: Run unit tests with coverage
+        id: tests
+        continue-on-error: true
+        run: >
+          uv run pytest tests/unit
+          --cov --cov-report=term-missing --cov-report=html --cov-report=xml
+          --html=reports/report.html --self-contained-html
+
+      - name: Assemble site
+        run: |
+          mkdir -p site
+          cp -R reports/coverage site/coverage
+          cp reports/report.html site/report.html
+          sed "s/{{COMMIT}}/${GITHUB_SHA}/" ci/test-report-index.html > site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+      - name: Fail if tests or coverage failed
+        if: steps.tests.outcome != 'success'
+        run: exit 1
+
+  deploy:
+    needs: build
+    # Deploy the report even when the build job failed on tests/coverage.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -24,6 +24,9 @@ dev = [
     "tomlkit>=0.12.1",
     "pytest>=7.4.3",
     "pytest-mock>=3.12.0",
+    "pytest-cov>=7.1.0",
+    "pytest-html>=4.2.0",
+    "pytest-testmon>=2.4.2",
 ]
 
 # Project URL links
@@ -79,3 +82,27 @@ per-file-ignores = {}
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "src"]
+markers = [
+    "network: talks to X (Twitter) servers for real; needs network access and can break when X changes",
+]
+
+# Coverage: measured by the offline unit tests (tests/unit), which must cover
+# every line and branch. The network tests check X's live responses instead.
+[tool.coverage.run]
+branch = true
+include = [
+    "src/twitter_video_dl/*.py",
+    "twitter-video-dl-for-sc.py",
+    "twitter-video-dl-server.py",
+]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_covered = true
+
+[tool.coverage.html]
+directory = "reports/coverage"
+
+[tool.coverage.xml]
+output = "reports/coverage.xml"

@@ -18,6 +18,9 @@ from src.twitter_video_dl.twitter_video_dl import (
     get_tweet_result_from_page,
 )
 
+# These tests talk to X for real (see the "network" marker in pyproject.toml).
+pytestmark = pytest.mark.network
+
 OUTPUT_FOLDER_PATH = "./tests/output"
 
 # Open setting file

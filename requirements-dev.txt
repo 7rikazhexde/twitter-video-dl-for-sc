@@ -10,6 +10,10 @@ cfgv==3.5.0
     # via pre-commit
 charset-normalizer==3.5.2
     # via requests
+coverage==7.18.0
+    # via
+    #   pytest-cov
+    #   pytest-testmon
 curl-cffi==0.17.0
     # via twitter-video-dl-for-sc (pyproject.toml)
 distlib==0.4.4
@@ -28,6 +32,10 @@ idna==3.20
     # via requests
 iniconfig==2.3.1
     # via pytest
+jinja2==3.1.6
+    # via pytest-html
+markupsafe==3.0.4
+    # via jinja2
 nodeenv==1.12.0
     # via pre-commit
 packaging==26.3
@@ -37,7 +45,9 @@ packaging==26.3
 platformdirs==4.14.3
     # via virtualenv
 pluggy==1.7.0
-    # via pytest
+    # via
+    #   pytest
+    #   pytest-cov
 pre-commit==4.7.0
     # via twitter-video-dl-for-sc (pyproject.toml)
 pycparser==3.12
@@ -47,8 +57,20 @@ pygments==2.21.0
 pytest==9.2.0
     # via
     #   twitter-video-dl-for-sc (pyproject.toml)
+    #   pytest-cov
+    #   pytest-html
+    #   pytest-metadata
     #   pytest-mock
+    #   pytest-testmon
+pytest-cov==7.1.0
+    # via twitter-video-dl-for-sc (pyproject.toml)
+pytest-html==4.2.0
+    # via twitter-video-dl-for-sc (pyproject.toml)
+pytest-metadata==3.1.1
+    # via pytest-html
 pytest-mock==3.17.0
+    # via twitter-video-dl-for-sc (pyproject.toml)
+pytest-testmon==2.4.2
     # via twitter-video-dl-for-sc (pyproject.toml)
 python-discovery==1.9.0
     # via virtualenv

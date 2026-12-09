@@ -5,6 +5,7 @@ import os
 import shutil
 
 import ffmpeg
+import pytest
 from tomlkit.toml_file import TOMLFile
 
 from src.twitter_video_dl.twitter_video_dl import (
@@ -15,6 +16,9 @@ from src.twitter_video_dl.twitter_video_dl import (
     get_tweet_details_syndication,
     get_tweet_result_from_page,
 )
+
+# These tests talk to X for real (see the "network" marker in pyproject.toml).
+pytestmark = pytest.mark.network
 
 OUTPUT_FOLDER_PATH = "./tests/output"
 

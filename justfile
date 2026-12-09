@@ -4,18 +4,35 @@ default:
 
 # Ruff related commands (corresponding to taskipy tasks)
 ruffcheck:
-    uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+    uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 
 rufffix:
-    uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci --fix
+    uv run ruff check twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci --fix
 
 # Ruff format
 format:
-    uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl.py src tests ci
+    uv run ruff format twitter-video-dl-for-sc.py twitter-video-dl-server.py src tests ci
 
-# Run tests
+# Run all tests (offline unit tests + network tests that talk to X)
 test:
     uv run pytest tests/
+
+# Run only the offline unit tests (fast, no network)
+test-unit:
+    uv run pytest tests/unit
+
+# Run only the network tests (talk to X for real)
+test-network:
+    uv run pytest -m network
+
+# Run only the unit tests affected by your changes since the last run (pytest-testmon)
+testmon:
+    uv run pytest --testmon tests/unit
+
+# Unit tests with coverage (must be 100%) and HTML reports in reports/
+cov:
+    uv run pytest tests/unit --cov --cov-report=term-missing --cov-report=html --cov-report=xml --html=reports/report.html --self-contained-html
+    @echo "📊 Coverage: reports/coverage/index.html / Test report: reports/report.html"
 
 # Development related commands
 install:
@@ -39,7 +56,7 @@ pre-commit:
 # Cleanup
 clean:
     @echo "🧹 Cleaning up generated files..."
-    rm -rf .pytest_cache .mypy_cache .ruff_cache
+    rm -rf .pytest_cache .mypy_cache .ruff_cache reports .coverage .testmondata
     find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
     find . -type f -name "*.pyc" -delete
     @echo "✅ Cleanup completed"
@@ -72,6 +89,7 @@ prepare-release version:
     @echo "🚀 Preparing release {{version}}..."
     just update-version {{version}}
     just ruffcheck
+    just cov
     just test
     @echo "🏷️ Create a git tag: git tag v{{version}}"
     @echo "✅ Release preparation completed!"
@@ -105,7 +123,11 @@ help:
     @echo "  format               - Format code with ruff"
     @echo ""
     @echo "🧪 Testing:"
-    @echo "  test                 - Run tests"
+    @echo "  test                 - Run all tests (unit + network)"
+    @echo "  test-unit            - Run offline unit tests only"
+    @echo "  test-network         - Run network tests only"
+    @echo "  testmon              - Run only unit tests affected by changes"
+    @echo "  cov                  - Unit tests with 100% coverage check + HTML reports"
     @echo ""
     @echo "📦 Environment:"
     @echo "  install              - Install all dependencies"
