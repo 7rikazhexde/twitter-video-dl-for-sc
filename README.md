@@ -438,6 +438,7 @@ Tests are split into **offline unit tests** and **network tests**:
 
 1. **`tests/unit/`** - Offline unit tests (no network: HTTP and ffmpeg are faked)
    - Cover normal and error cases of every function, the CLI and the server
+   - Run in CI on Linux and Windows (Python 3.11-3.13)
    - Required to keep **100% line and branch coverage** (`fail_under = 100` in `pyproject.toml`)
 2. **Network tests** (marked `network`) - talk to X for real
    - `test_syndication_api.py` - Syndication API (5 tests)
