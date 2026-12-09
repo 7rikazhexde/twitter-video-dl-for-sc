@@ -57,12 +57,19 @@ jobs:
   # Offline unit tests: every HTTP call and ffmpeg run is faked, so this
   # doesn't depend on X at all. Coverage must stay at 100% (line + branch,
   # enforced by fail_under in pyproject.toml).
+  # Runs on both Linux and Windows: the tool has to work on both (CLI and
+  # the browser extension's server), and file paths, temp dirs and
+  # subprocess handling differ between them.
   test-unit:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,7 +93,7 @@ jobs:
         if: ${{ !cancelled() && matrix.python-version == '3.13' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-reports
+          name: test-reports-${{ matrix.os }}
           path: reports/
           retention-days: 14
 

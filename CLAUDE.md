@@ -191,7 +191,7 @@ Tests are located in `tests/` and use `pytest`.
 - Settings normally read from `settings.json` are set per test with the `settings` fixture (it monkeypatches the module globals)
 - The CLI and server scripts are run with `runpy`
 - **Coverage must stay at 100% (line + branch)**: `[tool.coverage.*]` in `pyproject.toml` sets `branch = true` and `fail_under = 100`. Add unit tests for every new branch, normal and error cases alike
-- CI job `test-unit` runs them on Python 3.11-3.13; `.github/workflows/test-report.yml` publishes the coverage (pytest-cov) and test results (pytest-html) to GitHub Pages on every push to main
+- CI job `test-unit` runs them on Linux and Windows, Python 3.11-3.13; `.github/workflows/test-report.yml` publishes the coverage (pytest-cov) and test results (pytest-html) to GitHub Pages on every push to main
 - `just testmon` (pytest-testmon) re-runs only the tests affected by changes. It keeps its data in `.testmondata` (git-ignored). Select tests by path (`tests/unit`), not with `-m`: with `-m`, testmon doesn't deselect anything
 
 ### Network tests (marked `network`)
