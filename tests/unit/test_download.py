@@ -11,14 +11,29 @@ class TestBuildOutputBase:
     @pytest.mark.parametrize(
         ("file_name", "index", "count", "expected"),
         [
-            ("", 1, 1, "out/output"),
-            ("", 2, 3, "out/output_2"),
-            ("clip", 1, 1, "out/clip"),
-            ("clip", 3, 3, "out/clip_3"),
+            ("", 1, 1, "output"),
+            ("", 2, 3, "output_2"),
+            ("clip", 1, 1, "clip"),
+            ("clip", 3, 3, "clip_3"),
+            ("..", 2, 2, ".._2"),
         ],
     )
-    def test_names(self, tvdl, file_name, index, count, expected):
-        assert tvdl.build_output_base("out", file_name, index, count) == expected
+    def test_names(self, tvdl, tmp_path, file_name, index, count, expected):
+        assert tvdl.build_output_base(str(tmp_path), file_name, index, count) == str(
+            tmp_path.resolve() / expected
+        )
+
+    def test_relative_folder_is_resolved(self, tvdl, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        assert tvdl.build_output_base("./out", "clip", 1, 1) == str(
+            tmp_path.resolve() / "out" / "clip"
+        )
+
+    @pytest.mark.parametrize("file_name", ["../evil", "..", ".", "sub/clip", "/etc/x"])
+    def test_refuses_paths_outside_the_folder(self, tvdl, tmp_path, file_name):
+        with pytest.raises(tvdl.TwitterVideoDLError, match="outside the output"):
+            tvdl.build_output_base(str(tmp_path), file_name, 1, 1)
 
 
 class TestDownloadFile:

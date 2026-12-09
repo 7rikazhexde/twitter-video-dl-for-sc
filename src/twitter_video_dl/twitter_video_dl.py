@@ -440,11 +440,21 @@ def build_output_base(output_folder_path, file_name, index, count):
 
     An empty `file_name` falls back to "output"; with more than one file a
     "_<index>" suffix keeps them apart.
+
+    The result is resolved and must lie directly inside `output_folder_path`:
+    callers pass `sanitize_filename()` output, but this guarantees on its own
+    that nothing is ever written outside the output folder.
     """
     stem = file_name or "output"
     if count > 1:
         stem = f"{stem}_{index}"
-    return f"{output_folder_path}/{stem}"
+    folder = os.path.realpath(output_folder_path)
+    base = os.path.realpath(os.path.join(folder, stem))
+    if not base.startswith(folder + os.sep) or os.sep in base[len(folder) + 1 :]:
+        raise TwitterVideoDLError(
+            f"Refusing to write outside the output folder: {file_name!r}"
+        )
+    return base
 
 
 def download_file(url, output_file_name, label):
